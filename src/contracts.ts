@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { resourceContextSchema } from './ai/resource-contract.js'
 
 const chatMessage = z.strictObject({
   role: z.enum(['user', 'assistant']),
@@ -10,6 +11,7 @@ const chatMessage = z.strictObject({
 })
 
 export const chatSchema = z.strictObject({
+  resourceContext: resourceContextSchema.optional(),
   messages: z
     .array(chatMessage)
     .min(1)

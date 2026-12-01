@@ -3,6 +3,10 @@ import type { Provider } from '../ai/provider.js'
 import type { Config } from '../config.js'
 import { chatSchema, ServiceError } from '../contracts.js'
 import { RateLimits } from './rate-limits.js'
+import {
+  validateOperations,
+  type OperationBatch,
+} from '../ai/resource-contract.js'
 
 export function registerChat(
   app: FastifyInstance,
@@ -33,7 +37,7 @@ export function registerChat(
       },
     },
     async (request, reply) => {
-      const { messages } = chatSchema.parse(request.body)
+      const { messages, resourceContext } = chatSchema.parse(request.body)
       if (active.size >= 10) {
         throw new ServiceError(
           'chatBusy',
@@ -71,10 +75,28 @@ export function registerChat(
         response.flushHeaders()
         if (response.destroyed) controller.abort()
         signal.throwIfAborted()
-        await provider.generate(messages, signal, (text) =>
-          emit('message.delta', { text }),
-        )
+        let operations: OperationBatch | undefined
+        const onText = (text: string) => emit('message.delta', { text })
+        if (resourceContext) {
+          await provider.generate(messages, signal, onText, {
+            context: resourceContext,
+            onOperations: (batch) => {
+              const validated =
+                !operations && validateOperations(batch, resourceContext)
+              if (!validated)
+                throw new ServiceError(
+                  'invalidResourceOperation',
+                  'The model proposed an invalid resource operation. Try again or reference the target directly.',
+                  502,
+                )
+              operations = validated
+            },
+          })
+        } else {
+          await provider.generate(messages, signal, onText)
+        }
         signal.throwIfAborted()
+        if (operations) emit('resource.operations', operations)
         emit('message.completed', {})
       } catch (error) {
         if (!signal.aborted) {

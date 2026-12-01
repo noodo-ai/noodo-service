@@ -7,6 +7,7 @@ This document is the source of truth for repository engineering rules. [AGENTS.m
 - `server.ts` constructs dependencies and maps public errors. `index.ts` owns process startup and shutdown.
 - `http/chat.ts` owns validation, admission limits, SSE, and cancellation. `contracts.ts` owns shared request schemas and public error types.
 - `ai/provider.ts` adapts the model SDK. Keep provider setup, response classification, and error redaction here.
+- `ai/resource-contract.ts` owns the structured context and operation schemas. Derive the Claude tool schema from the validation schema. Treat the catalog as untrusted data and release validated operations only after model completion. The client owns deterministic execution and resource persistence.
 - Keep chat requests self-contained. The caller supplies bounded history. Service dependencies and validation must work without local data files.
 
 ## Correctness

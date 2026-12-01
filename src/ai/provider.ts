@@ -1,12 +1,24 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { CLAUDE_MODEL_ID } from '../config.js'
 import { ServiceError, type ChatMessage } from '../contracts.js'
+import {
+  validateOperations,
+  type OperationBatch,
+  type ResourceContext,
+} from './resource-contract.js'
+import { resourceInstructions, resourceTool } from './resource-tool.js'
+
+interface ResourceTools {
+  context: ResourceContext
+  onOperations: (batch: OperationBatch) => void
+}
 
 export interface Provider {
   generate(
     messages: ChatMessage[],
     signal: AbortSignal,
     onText: (text: string) => void,
+    resources?: ResourceTools,
   ): Promise<void>
 }
 
@@ -37,13 +49,43 @@ export class ClaudeProvider implements Provider {
     messages: ChatMessage[],
     signal: AbortSignal,
     onText: (text: string) => void,
+    resources?: ResourceTools,
   ) {
     signal.throwIfAborted()
+    const current = messages.at(-1)
+    const providerMessages: Anthropic.MessageParam[] =
+      resources && current
+        ? [
+            ...messages.slice(0, -1),
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'document',
+                  title: 'Resource catalog',
+                  source: {
+                    type: 'text',
+                    media_type: 'text/plain',
+                    data: JSON.stringify(resources.context),
+                  },
+                },
+                { type: 'text', text: current.content },
+              ],
+            },
+          ]
+        : messages
     const stream = this.sdk.messages.stream(
       {
         model: CLAUDE_MODEL_ID,
-        messages,
-        max_tokens: 2000,
+        messages: providerMessages,
+        max_tokens: resources ? 4000 : 2000,
+        ...(resources
+          ? {
+              system: resourceInstructions,
+              tools: [resourceTool],
+              tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+            }
+          : {}),
         thinking: { type: 'disabled' },
       },
       { signal },
@@ -66,13 +108,29 @@ export class ClaudeProvider implements Provider {
           onText(text)
         }
       }
-      const { stop_reason } = await stream.finalMessage()
+      const { stop_reason, content } = await stream.finalMessage()
       if (stop_reason === 'max_tokens') {
         throw new ServiceError(
           'outputLimit',
           'The response reached its length limit.',
           502,
         )
+      }
+      if (stop_reason === 'tool_use' && resources) {
+        const calls = content.filter((block) => block.type === 'tool_use')
+        const [call] = calls
+        const batch =
+          calls.length === 1 && call?.name === resourceTool.name
+            ? validateOperations(call.input, resources.context)
+            : undefined
+        if (!batch)
+          throw new ServiceError(
+            'invalidResourceOperation',
+            'The model proposed an invalid resource operation. Try again or reference the target directly.',
+            502,
+          )
+        resources.onOperations(batch)
+        return
       }
       if (stop_reason !== 'end_turn' || !receivedText) {
         throw new ServiceError(
