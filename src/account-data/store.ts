@@ -17,7 +17,7 @@ export class AccountDataStore {
       .prepare('SELECT revision, data FROM account_data WHERE user_id = ?')
       .get(userId) as { revision: number; data: string } | undefined
     return row
-      ? { revision: row.revision, data: JSON.parse(row.data) as AccountData }
+      ? { revision: row.revision, data: JSON.parse(row.data) as unknown }
       : { revision: 0, data: null }
   }
 

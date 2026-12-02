@@ -30,8 +30,8 @@ Accounts, sessions, and versioned account data are stored in `data/accounts.sqli
 ### Account data
 
 - `GET /v1/account/data` returns `{ "revision": 0, "data": null }` for a new account or its saved revision and document.
-- `PUT /v1/account/data` accepts `{ "revision": 0, "data": { "version": 1, "chats": [], "draft": { ... }, "saved": [] } }` and returns the new revision. A stale write returns HTTP 409. An exact replay of the last successful write returns its existing revision.
-- Include the canonical session username in the `X-Noodo-Account` header for both methods. SQLite selects ownership from the authenticated session. Writes also require an allowed Origin. Account documents are capped at 32 MiB and contain conversations, turns, account and conversation drafts, boards, and saved resource snapshots.
+- `PUT /v1/account/data` accepts `{ "revision": 0, "data": { "version": 1, "chats": [], "saved": [] } }` and returns the new revision. Each chat contains `id`, `title`, `board`, and `turns`. A stale write returns HTTP 409. An exact replay of the last successful write returns its existing revision.
+- Include the canonical session username in the `X-Noodo-Account` header for both methods. SQLite selects ownership from the authenticated session. Writes also require an allowed Origin. The 32 MiB limit covers sent chats, resource boards, and saved resource snapshots. New writes accept the current document shape. Reads still return older stored documents so the app can recover legacy drafts into browser storage.
 
 ### Chat
 

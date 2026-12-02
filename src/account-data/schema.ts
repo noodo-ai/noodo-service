@@ -140,19 +140,18 @@ const turn = z.object({
   resourceFailure: z.boolean().optional(),
   signInRequired: z.boolean().optional(),
 })
-const draft = z.object({
-  input: z.string().max(24000),
+const chat = z.strictObject({
+  id,
+  title: z.string(),
   board,
-  references: keys,
-  pendingFiles: keys,
+  turns: z.array(turn),
 })
 const saved = z
   .object({ root: id, items, savedAt: time })
   .refine((entry) => Object.hasOwn(entry.items, entry.root))
 const data = z.strictObject({
   version: z.literal(1),
-  chats: z.array(draft.extend({ id, title: z.string(), turns: z.array(turn) })),
-  draft,
+  chats: z.array(chat),
   saved: z.array(saved),
 })
 export const accountDataWrite = z.strictObject({

@@ -1,4 +1,6 @@
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it, vi } from 'vitest'
+import { AccountDataStore } from '../src/account-data/store.js'
 import { createServer } from '../src/server.js'
 import { loadConfig } from '../src/config.js'
 import { ServiceError } from '../src/contracts.js'
@@ -325,7 +327,7 @@ it('rejects cross-origin auth and wrong passwords, and issues an HttpOnly cookie
   expect(login.headers['set-cookie']).toMatch(/HttpOnly; SameSite=Lax/)
 })
 
-it('isolates account data, keeps drafts and resources, and refuses stale writes', async () => {
+it('isolates sent chat data and resources and rejects draft fields and stale writes', async () => {
   const server = setup()
   const dataPath = '/v1/account/data'
   const headers = {
@@ -361,20 +363,14 @@ it('isolates account data, keeps drafts and resources, and refuses stale writes'
       calculations: [],
     },
   }
-  const draft = {
-    input: 'Draft',
-    board: { items, inputs: [resourceId], history: {} },
-    references: [resourceId],
-    pendingFiles: [],
-  }
+  const board = { items, inputs: [resourceId], history: {} }
   const data = {
     version: 1,
-    draft,
     chats: [
       {
-        ...draft,
         id: chatId,
         title: 'First chat',
+        board,
         turns: [
           {
             id: turnId,
@@ -386,7 +382,7 @@ it('isolates account data, keeps drafts and resources, and refuses stale writes'
             proposal: {
               current: true,
               result: {
-                board: draft.board,
+                board,
                 impacts: ['Costs: Replace 1 rows with 0 rows.'],
                 created: [],
                 changes: [{ id: resourceId, description: 'Updated Costs.' }],
@@ -422,6 +418,18 @@ it('isolates account data, keeps drafts and resources, and refuses stale writes'
       })
     ).statusCode,
   ).toBe(401)
+  const oldDraft = {
+    input: 'Unsent',
+    board,
+    references: [resourceId],
+    pendingFiles: [],
+  }
+  const legacy = { ...data, draft: oldDraft }
+  expect((await write(0, legacy)).statusCode).toBe(400)
+  expect(
+    (await write(0, { ...data, chats: [{ ...data.chats[0], ...oldDraft }] }))
+      .statusCode,
+  ).toBe(400)
   expect((await write(0)).json()).toEqual({ revision: 1 })
   expect((await write(0)).json()).toEqual({ revision: 1 })
   expect((await write(0, { ...data, chats: [] })).statusCode).toBe(409)
@@ -438,4 +446,34 @@ it('isolates account data, keeps drafts and resources, and refuses stale writes'
   expect(
     (await server.inject({ url: dataPath, headers })).json().data.chats,
   ).toEqual([])
+})
+
+it('returns existing legacy drafts until a current account document replaces them', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec(
+      'CREATE TABLE users (id INTEGER PRIMARY KEY); INSERT INTO users VALUES (1);',
+    )
+    const store = new AccountDataStore(db)
+    const data = { version: 1 as const, chats: [], saved: [] }
+    const legacy = {
+      ...data,
+      draft: {
+        input: 'Unsent',
+        board: { items: {}, inputs: [], history: {} },
+        references: [],
+        pendingFiles: [],
+      },
+    }
+    db.prepare('INSERT INTO account_data VALUES (?, ?, ?)').run(
+      1,
+      3,
+      JSON.stringify(legacy),
+    )
+    expect(store.get(1)).toEqual({ revision: 3, data: legacy })
+    expect(store.put(1, 3, data)).toBe(4)
+    expect(store.get(1)).toEqual({ revision: 4, data })
+  } finally {
+    db.close()
+  }
 })
