@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import type { Provider } from '../ai/provider.js'
 import type { Config } from '../config.js'
 import { chatSchema, ServiceError } from '../contracts.js'
+import { requireAllowedOrigin, type RequireSession } from './auth.js'
 import { RateLimits } from './rate-limits.js'
 import {
   validateOperations,
@@ -12,10 +13,9 @@ export function registerChat(
   app: FastifyInstance,
   config: Config,
   provider: Provider,
+  requireSession: RequireSession,
 ): void {
-  const origins = new Set(
-    config.ALLOWED_ORIGINS.split(',').map((origin) => origin.trim()),
-  )
+  const requireOrigin = requireAllowedOrigin(config)
   const limits = new RateLimits()
   const active = new Set<AbortController>()
 
@@ -27,11 +27,14 @@ export function registerChat(
     '/v1/chat',
     {
       onRequest: async (request) => {
-        if (!origins.has(request.headers.origin ?? '')) {
+        requireOrigin(request)
+        const { username } = requireSession(request)
+        const expected = request.headers['x-noodo-account']
+        if (expected !== undefined && expected !== username) {
           throw new ServiceError(
-            'originForbidden',
-            'A permitted Origin header is required.',
-            403,
+            'accountChanged',
+            'Sign in again to send messages from this account.',
+            401,
           )
         }
       },

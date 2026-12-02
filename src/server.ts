@@ -3,6 +3,11 @@ import { ZodError } from 'zod'
 import { ClaudeProvider, type Provider } from './ai/provider.js'
 import type { Config } from './config.js'
 import { ServiceError } from './contracts.js'
+import { AccountDataStore } from './account-data/store.js'
+import { openDatabase } from './storage/database.js'
+import { Accounts } from './auth/accounts.js'
+import { registerAccountData } from './http/account-data.js'
+import { registerAuth } from './http/auth.js'
 import { registerChat } from './http/chat.js'
 
 export function createServer(
@@ -65,10 +70,18 @@ export function createServer(
   })
 
   app.get('/health', async () => ({ status: 'ok' }))
+  const db = openDatabase(
+    config.ACCOUNTS_DB_PATH ??
+      (config.NODE_ENV === 'test' ? ':memory:' : 'data/accounts.sqlite'),
+  )
+  app.addHook('onClose', async () => db.close())
+  const requireSession = registerAuth(app, config, new Accounts(db))
+  registerAccountData(app, config, new AccountDataStore(db), requireSession)
   registerChat(
     app,
     config,
     provider ?? new ClaudeProvider(config.ANTHROPIC_API_KEY),
+    requireSession,
   )
   return app
 }

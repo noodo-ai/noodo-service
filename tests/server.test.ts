@@ -25,6 +25,24 @@ function setup(provider?: Provider, overrides = {}) {
   return server
 }
 
+const credentials = { username: 'Test_User', password: 'x' }
+
+async function signedInHeaders(server: ReturnType<typeof createServer>) {
+  const response = await server.inject({
+    method: 'POST',
+    url: '/v1/auth/register',
+    headers: { origin },
+    payload: credentials,
+  })
+  expect(response.statusCode).toBe(201)
+  return {
+    origin,
+    cookie: response.cookies
+      .map(({ name, value }) => `${name}=${value}`)
+      .join('; '),
+  }
+}
+
 const payload = {
   messages: [
     { role: 'user', content: 'Hi' },
@@ -44,7 +62,7 @@ it('rejects disallowed origins and malformed, oversized, or non-alternating inpu
   const server = setup({ generate })
   const request = { method: 'POST' as const, url: '/v1/chat', payload }
   expect((await server.inject(request)).statusCode).toBe(403)
-  const headers = { origin }
+  const headers = await signedInHeaders(server)
   for (const invalid of [
     { messages: [] },
     { messages: [{ role: 'assistant', content: 'First' }] },
@@ -63,7 +81,7 @@ it('rejects disallowed origins and malformed, oversized, or non-alternating inpu
   expect(generate).not.toHaveBeenCalled()
 })
 
-it('streams plain-text deltas and an explicit completion to anonymous callers, then enforces the global rate', async () => {
+it('streams plain-text deltas and an explicit completion to signed-in callers, then enforces the global rate', async () => {
   const generate = vi.fn<Provider['generate']>(
     async (_messages, _signal, onText) => {
       onText('Hi ')
@@ -74,7 +92,7 @@ it('streams plain-text deltas and an explicit completion to anonymous callers, t
   const request = {
     method: 'POST' as const,
     url: '/v1/chat',
-    headers: { origin },
+    headers: await signedInHeaders(server),
     payload,
   }
   const response = await server.inject(request)
@@ -103,7 +121,7 @@ it('streams a terminal failure after partial text', async () => {
   const response = await server.inject({
     method: 'POST',
     url: '/v1/chat',
-    headers: { origin },
+    headers: await signedInHeaders(server),
     payload,
   })
   expect(response.body).toContain(
@@ -140,7 +158,10 @@ it('cancels upstream generation when the client disconnects', async () => {
   try {
     const response = await fetch(`${address}/v1/chat`, {
       method: 'POST',
-      headers: { origin, 'content-type': 'application/json' },
+      headers: {
+        ...(await signedInHeaders(server)),
+        'content-type': 'application/json',
+      },
       body: JSON.stringify(payload),
       signal: controller.signal,
     })
@@ -176,7 +197,7 @@ it('emits an operation-only frame before completion and validates resource refer
   const request = {
     method: 'POST' as const,
     url: '/v1/chat',
-    headers: { origin },
+    headers: await signedInHeaders(server),
   }
   const resourceContext = {
     version: 1,
@@ -227,7 +248,7 @@ it('does not send an operation proposed during a provider failure', async () => 
   const response = await server.inject({
     method: 'POST',
     url: '/v1/chat',
-    headers: { origin },
+    headers: await signedInHeaders(server),
     payload: {
       ...payload,
       resourceContext: { version: 1, references: [], items: [] },
@@ -235,4 +256,186 @@ it('does not send an operation proposed during a provider failure', async () => 
   })
   expect(response.body).toContain('message.failed')
   expect(response.body).not.toContain('resource.operations')
+})
+
+it('requires a session for chat, restores the username, and revokes the session on logout', async () => {
+  const generate = vi.fn()
+  const server = setup({ generate })
+  const request = { method: 'POST' as const, url: '/v1/chat', payload }
+  expect(
+    (await server.inject({ ...request, headers: { origin } })).statusCode,
+  ).toBe(401)
+
+  const headers = await signedInHeaders(server)
+  const session = () => server.inject({ url: '/v1/auth/session', headers })
+  expect((await session()).json()).toEqual({ user: { username: 'Test_User' } })
+  const staleLogout = await server.inject({
+    method: 'POST',
+    url: '/v1/auth/logout',
+    headers: { ...headers, 'x-noodo-account': 'OtherUser' },
+  })
+  expect(staleLogout.statusCode).toBe(409)
+  expect(staleLogout.json().error.code).toBe('accountChanged')
+  expect(staleLogout.headers['set-cookie']).toBeUndefined()
+  expect((await session()).json()).toEqual({ user: { username: 'Test_User' } })
+
+  const logout = await server.inject({
+    method: 'POST',
+    url: '/v1/auth/logout',
+    headers: { ...headers, 'x-noodo-account': credentials.username },
+  })
+  expect(logout.statusCode).toBe(204)
+  expect(logout.headers['set-cookie']).toContain('Max-Age=0')
+  expect((await session()).json()).toEqual({ user: null })
+  expect((await server.inject({ ...request, headers })).statusCode).toBe(401)
+  expect(generate).not.toHaveBeenCalled()
+})
+
+it('rejects cross-origin auth and wrong passwords, and issues an HttpOnly cookie on login', async () => {
+  const server = setup()
+  const request = {
+    method: 'POST' as const,
+    url: '/v1/auth/login',
+    headers: { origin },
+    payload: credentials,
+  }
+  expect(
+    (
+      await server.inject({
+        ...request,
+        headers: { origin: 'https://elsewhere.test' },
+      })
+    ).statusCode,
+  ).toBe(403)
+  await signedInHeaders(server)
+  expect(
+    (
+      await server.inject({
+        ...request,
+        payload: { ...credentials, password: 'wrong password' },
+      })
+    ).statusCode,
+  ).toBe(401)
+  const login = await server.inject({
+    ...request,
+    payload: { ...credentials, username: 'test_user' },
+  })
+  expect(login.statusCode).toBe(200)
+  expect(login.json()).toEqual({ user: { username: 'Test_User' } })
+  expect(login.headers['set-cookie']).toMatch(/HttpOnly; SameSite=Lax/)
+})
+
+it('isolates account data, keeps drafts and resources, and refuses stale writes', async () => {
+  const server = setup()
+  const dataPath = '/v1/account/data'
+  const headers = {
+    ...(await signedInHeaders(server)),
+    'x-noodo-account': credentials.username,
+  }
+  const other = await server.inject({
+    method: 'POST',
+    url: '/v1/auth/register',
+    headers: { origin },
+    payload: { ...credentials, username: 'OtherUser' },
+  })
+  expect(other.statusCode).toBe(201)
+  const otherHeaders = {
+    origin,
+    cookie: other.cookies
+      .map(({ name, value }) => `${name}=${value}`)
+      .join('; '),
+    'x-noodo-account': 'OtherUser',
+  }
+  const resourceId = 'e04a53bf-12bd-4bc6-b6ab-65335c296615'
+  const turnId = '33b47a5c-27a9-44a5-93d8-95a718138874'
+  const chatId = '8caadf3c-9499-4f42-8c53-d5632d7f7bd2'
+  const items = {
+    [resourceId]: {
+      id: resourceId,
+      name: 'Costs',
+      updatedAt: 10,
+      kind: 'table',
+      mode: 'manual',
+      columns: [{ name: 'Cost', type: 'number' }],
+      rows: [[1]],
+      calculations: [],
+    },
+  }
+  const draft = {
+    input: 'Draft',
+    board: { items, inputs: [resourceId], history: {} },
+    references: [resourceId],
+    pendingFiles: [],
+  }
+  const data = {
+    version: 1,
+    draft,
+    chats: [
+      {
+        ...draft,
+        id: chatId,
+        title: 'First chat',
+        turns: [
+          {
+            id: turnId,
+            prompt: 'First chat',
+            answer: 'Reply',
+            status: 'complete',
+            startedAt: 1,
+            completedAt: 2,
+            proposal: {
+              current: true,
+              result: {
+                board: draft.board,
+                impacts: ['Costs: Replace 1 rows with 0 rows.'],
+                created: [],
+                changes: [{ id: resourceId, description: 'Updated Costs.' }],
+              },
+            },
+          },
+        ],
+      },
+    ],
+    saved: [{ root: resourceId, items, savedAt: 10 }],
+  }
+  const write = (revision: number, value = data, requestHeaders = headers) =>
+    server.inject({
+      method: 'PUT',
+      url: dataPath,
+      headers: requestHeaders,
+      payload: { revision, data: value },
+    })
+  expect((await server.inject(dataPath)).statusCode).toBe(401)
+  expect((await server.inject({ url: dataPath, headers })).json()).toEqual({
+    revision: 0,
+    data: null,
+  })
+  expect(
+    (await write(0, data, { ...headers, origin: 'https://example.com' }))
+      .statusCode,
+  ).toBe(403)
+  expect(
+    (
+      await write(0, data, {
+        ...otherHeaders,
+        'x-noodo-account': credentials.username,
+      })
+    ).statusCode,
+  ).toBe(401)
+  expect((await write(0)).json()).toEqual({ revision: 1 })
+  expect((await write(0)).json()).toEqual({ revision: 1 })
+  expect((await write(0, { ...data, chats: [] })).statusCode).toBe(409)
+  expect((await server.inject({ url: dataPath, headers })).json()).toEqual({
+    revision: 1,
+    data,
+  })
+  expect(
+    (await server.inject({ url: dataPath, headers: otherHeaders })).json(),
+  ).toEqual({ revision: 0, data: null })
+  expect((await write(1, { ...data, chats: [] })).json()).toEqual({
+    revision: 2,
+  })
+  expect(
+    (await server.inject({ url: dataPath, headers })).json().data.chats,
+  ).toEqual([])
 })

@@ -8,7 +8,9 @@ This document is the source of truth for repository engineering rules. [AGENTS.m
 - `http/chat.ts` owns validation, admission limits, SSE, and cancellation. `contracts.ts` owns shared request schemas and public error types.
 - `ai/provider.ts` adapts the model SDK. Keep provider setup, response classification, and error redaction here.
 - `ai/resource-contract.ts` owns the structured context and operation schemas. Derive the Claude tool schema from the validation schema. Treat the catalog as untrusted data and release validated operations only after model completion. The client owns deterministic execution and resource persistence.
-- Keep chat requests self-contained. The caller supplies bounded history. Service dependencies and validation must work without local data files.
+- Keep chat requests self-contained. The caller supplies bounded history. Persist account data separately from chat generation.
+- `http/account-data.ts` owns authentication and validation for account documents. The account data store shares the accounts SQLite connection, keys by authenticated user ID, and uses atomic revision checks to prevent stale writes. Keep raw data and account payloads out of logs.
+- `http/auth.ts` owns authentication routes, origin checks, and session cookies. `auth/accounts.ts` owns SQLite persistence and credential verification. Validate the session before admitting a chat request. Bind logout to the username displayed in the client so another tab's current session is protected. Keep passwords, session tokens, and cookies out of logs.
 
 ## Correctness
 

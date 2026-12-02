@@ -34,6 +34,14 @@ describe('runtime selection', () => {
     expect(() =>
       selectNode22('/global/node', '26.0.0', '/missing-nvm'),
     ).toThrow('nvm install 22'))
+  it('rejects versions of Node 22 that need a SQLite flag', () => {
+    expect(() =>
+      selectNode22('/current/node', '22.12.0', '/missing-nvm'),
+    ).toThrow('22.13')
+    expect(selectNode22('/current/node', '22.13.0', '/missing-nvm')).toBe(
+      '/current/node',
+    )
+  })
 })
 describe('safe startup diagnostics', () => {
   it('identifies an occupied port', () =>

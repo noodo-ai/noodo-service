@@ -4,13 +4,19 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 
+/** @param {string} version */
+function supportsSqlite(version) {
+  const match = /^v?22\.(\d+)\.\d+$/.exec(version)
+  return match !== null && Number(match[1]) >= 13
+}
+
 /** @param {string} executable @param {string} version @param {string} nvmRoot @returns {string} */
 export function selectNode22(executable, version, nvmRoot) {
-  if (/^v?22\./.test(version)) return executable
+  if (supportsSqlite(version)) return executable
   const versions = join(nvmRoot, 'versions', 'node')
   const installed = existsSync(versions)
     ? readdirSync(versions)
-        .filter((name) => /^v22\.\d+\.\d+$/.test(name))
+        .filter((name) => name.startsWith('v') && supportsSqlite(name))
         .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
     : []
   const candidate = installed
@@ -18,7 +24,7 @@ export function selectNode22(executable, version, nvmRoot) {
     .find(existsSync)
   if (!candidate)
     throw new Error(
-      'Node.js 22 is required. Run nvm install 22 and nvm use, then npm ci.',
+      'Node.js 22.13 or later in the 22.x line is required. Run nvm install 22 and nvm use, then npm ci.',
     )
   return candidate
 }
@@ -34,9 +40,9 @@ function run() {
     const checked = spawnSync(executable, ['-p', 'process.versions.node'], {
       encoding: 'utf8',
     })
-    if (checked.status !== 0 || !/^22\./.test(checked.stdout?.trim() ?? ''))
+    if (checked.status !== 0 || !supportsSqlite(checked.stdout?.trim() ?? ''))
       throw new Error(
-        'The selected Node.js 22 executable could not run. Run nvm use and npm ci.',
+        'The selected executable must run Node.js 22.13 or later in the 22.x line. Run nvm install 22 and npm ci.',
       )
     if (executable !== process.execPath)
       console.log(`Using Node.js ${checked.stdout.trim()} for noodo-service.`)
